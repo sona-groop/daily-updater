@@ -82,10 +82,29 @@ done < "$CONF"
 if [ "$CONF" != "$HERE/programs.conf" ] && [ -f "$HERE/programs.conf" ]; then
   read -ra more <<<"$(awk '$1 == "never" {$1 = ""; print}' "$HERE/programs.conf")"
   NEVER+=("${more[@]}")
+  # 1.7.0: the accounts in the programs.conf that comes with Daily Updater count too (Sona Groop was added
+  # later), unless a part is turned off (its line left empty) in your settings.
+  addowners() {   # addowners NAME-OF-ARRAY KEY
+    local -n arr=$1
+    [ ${#arr[@]} -eq 0 ] && return
+    local o
+    for o in $(awk -v k="$2" '$1 == k {$1 = ""; print}' "$HERE/programs.conf"); do
+      [[ " ${arr[*]} " == *" $o "* ]] || arr+=("$o")
+    done
+  }
+  addowners LOWNERS linux-owners
+  addowners OWNERS android-owners
+  addowners WATCH watch-owners
 fi
+# 1.7.0: the phone gets apps from the accounts it watches, so every phone account is watched.
+for o in "${OWNERS[@]}"; do [[ " ${WATCH[*]} " == *" $o "* ]] || WATCH+=("$o"); done
 NEVER=("${NEVER[@],,}")
 # A short name for a folder, for the report.
 short() { case $1 in "$SRC"/*) basename "$1" ;; *) echo "${1#$HOME/}" ;; esac; }
+
+# The app a repo holds: its name without the endings of the copies on other accounts
+# (see-by-ear-carol and open-world-for-josh are see-by-ear and open-world).
+appkey() { basename "${1%.git}" | tr 'A-Z' 'a-z' | sed -E 's/-(carol|for-josh|fork)$//'; }
 
 is_never() {
   local x n
@@ -249,6 +268,20 @@ except Exception: sys.exit(1)') || break
   done
 }
 
+# 1.7.0: the forks on an account. A fork counts as an app when no ordinary repo holds the same app
+# (Berry Burst Radio is only a fork on Josh's account and Sona Groop).
+fork_repos() {
+  local o=$1 page names
+  for page in 1 2 3 4 5; do
+    names=$(gh_json "users/$o/repos?per_page=100&page=$page" | python3 -c '
+import json, sys
+try: print("\n".join(r["full_name"] for r in json.load(sys.stdin) if r.get("fork")))
+except Exception: sys.exit(1)') || break
+    [ -z "$names" ] && break
+    printf '%s\n' "$names"
+  done
+}
+
 # The newest release's tag of a repo, from the website (no API needed).
 latest_tag() {
   curl -sIL -o /dev/null -w '%{url_effective}' --max-time 20 "https://github.com/$1/releases/latest" 2>/dev/null \
@@ -399,16 +432,27 @@ if [ ${#LOWNERS[@]} -gt 0 ]; then
   done
   # Every program on the accounts. The same program on two accounts: the one
   # with the newest release wins (the first account when they are equal).
-  declare -A CAND=()
+  declare -A CAND=() FORKAPP=()
   ORDER=()
   for o in "${LOWNERS[@]}"; do
     for full in $(own_repos "$o"); do
-      name=$(basename "$full")
+      name=$(appkey "$full")
       is_never "$full" && continue
-      [ "$name" = daily-updater ] && continue  # Daily Updater keeps itself up to date
-      [[ $seen == *" $name "* ]] && continue   # a folder you already have
+      [[ $name == daily-updater* ]] && continue  # Daily Updater keeps itself up to date
+      [[ $seen == *" $(basename "$full") "* || $seen == *" $name "* ]] && continue   # a folder you already have
       [ -z "${CAND[$name]:-}" ] && ORDER+=("$name")
       CAND[$name]="${CAND[$name]:-}$full "
+    done
+  done
+  # 1.7.0: a fork, when no ordinary repo holds that app.
+  for o in "${LOWNERS[@]}"; do
+    for full in $(fork_repos "$o"); do
+      name=$(appkey "$full")
+      is_never "$full" && continue
+      [[ $name == daily-updater* || $name == sona ]] && continue
+      [[ $seen == *" $(basename "$full") "* || $seen == *" $name "* ]] && continue
+      if [ -z "${CAND[$name]:-}" ]; then ORDER+=("$name"); FORKAPP[$name]=1; fi
+      [ -n "${FORKAPP[$name]:-}" ] && CAND[$name]="${CAND[$name]:-}$full "
     done
   done
   for name in "${ORDER[@]}"; do
@@ -423,7 +467,9 @@ if [ ${#LOWNERS[@]} -gt 0 ]; then
     fi
     cached=$(grep -m1 "^$full " "$METHODS")
     read -r _ day how arg <<<"$cached"
-    if [ -z "$cached" ] || { [ "$how" = none ] && [ $((today - day)) -ge 7 ]; }; then
+    # 1.7.0: a repo with no installer yet is looked at again the next day (it was a week), so an app
+    # that just got its Linux files is installed the day after.
+    if [ -z "$cached" ] || { [ "$how" = none ] && [ $((today - day)) -ge 1 ]; }; then
       found=$(how_to_install "$full")
       read -r how arg <<<"${found:-error}"
       if [ "$how" = error ]; then problem "could not look at $full; it is checked again next time."; continue; fi
@@ -572,8 +618,10 @@ if [ -s "$NOW" ]; then
 fi
 if [ -s "$NOW" ]; then
   if [ -f "$KNOWN" ]; then
+    # A copy of an app that is already known (on another account) is not news.
+    KNOWNKEYS=" $(while read -r k; do appkey "$k"; done < "$KNOWN" | tr '\n' ' ')"
     while read -r r; do
-      is_never "$r" || NOTES+=("New repo on GitHub: $r. It is not installed yet.")
+      is_never "$r" || [[ $KNOWNKEYS == *" $(appkey "$r") "* ]] || NOTES+=("New repo on GitHub: $r. It is not installed yet.")
     done < <(comm -13 "$KNOWN" "$NOW")
   fi
   if [ $CHECK = 0 ]; then mv "$NOW" "$KNOWN"; REPOLIST=$KNOWN; else REPOLIST=$NOW; fi
@@ -621,10 +669,13 @@ elif [ $PHONE = 1 ] && [ ${#OWNERS[@]} -gt 0 ]; then
   # The file list of a release is read only when its tag is new.
   APKCACHE=$STATE/android-release-cache.txt
   touch "$APKCACHE"
+  # 1.7.0: a fork is skipped only when an ordinary repo holds the same app.
+  PLAIN=" "
+  while read -r r; do grep -qx "$r" "$FORKS" 2>/dev/null || PLAIN="$PLAIN$(appkey "$r") "; done < "$REPOLIST"
   for o in "${OWNERS[@]}"; do
     for r in $(grep "^$o/" "$REPOLIST" 2>/dev/null); do
       is_never "$r" && continue
-      grep -qx "$r" "$FORKS" 2>/dev/null && continue
+      grep -qx "$r" "$FORKS" 2>/dev/null && [[ $PLAIN == *" $(appkey "$r") "* ]] && continue
       tag=$(latest_tag "$r")
       [ -z "$tag" ] && continue          # no release
       line=$(grep -m1 "^$r $tag " "$APKCACHE")
