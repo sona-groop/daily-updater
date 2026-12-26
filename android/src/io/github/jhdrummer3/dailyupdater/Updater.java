@@ -37,7 +37,9 @@ import java.util.regex.Pattern;
  */
 final class Updater {
     static final String PREFS = "daily-updater";
-    static final String DEFAULT_OWNERS = "carol-weeks jhdrummer3";
+    static final String DEFAULT_OWNERS = "carol-weeks jhdrummer3 sona-groop";
+    /** The accounts before 1.7.0: saved settings that still say this get Sona Groop too. */
+    static final String OLD_DEFAULT_OWNERS = "carol-weeks jhdrummer3";
     /** Never installed (taken down for good). */
     static final Set<String> NEVER = new HashSet<>(Arrays.asList(
             "open-road-trucker", "road-ready", "lifepulse-atlas", "com.carolweeks.lifepulse",
@@ -58,17 +60,20 @@ final class Updater {
         long versionCode;
     }
 
-    /** Every repo of an account that is its own (not a fork), from the account's web page. */
+    /** Every repo of an account, from the account's web page: its own repos first, then its forks (1.7.0:
+     *  some apps, like Berry Burst Radio, are only forks). The same app twice is sorted out by package name. */
     static List<String> repos(String owner) throws IOException {
         List<String> out = new ArrayList<>();
         Pattern p = Pattern.compile("href=\"/" + Pattern.quote(owner) + "/([A-Za-z0-9._-]+)\"[^>]*itemprop=\"name codeRepository\"");
-        for (int page = 1; page < 20; page++) {
-            Net.Page w = Net.get("https://github.com/" + owner + "?tab=repositories&type=source&page=" + page);
-            if (w.code >= 400) { if (page == 1) throw new IOException("GitHub account " + owner + " not found"); break; }
-            Matcher m = p.matcher(w.body);
-            int n = 0;
-            while (m.find()) { out.add(owner + "/" + m.group(1)); n++; }
-            if (n < 30) break;
+        for (String type : new String[] {"source", "fork"}) {
+            for (int page = 1; page < 20; page++) {
+                Net.Page w = Net.get("https://github.com/" + owner + "?tab=repositories&type=" + type + "&page=" + page);
+                if (w.code >= 400) { if (page == 1 && type.equals("source")) throw new IOException("GitHub account " + owner + " not found"); break; }
+                Matcher m = p.matcher(w.body);
+                int n = 0;
+                while (m.find()) { String r = owner + "/" + m.group(1); if (!out.contains(r)) out.add(r); n++; }
+                if (n < 30) break;
+            }
         }
         return out;
     }
@@ -134,7 +139,9 @@ final class Updater {
             sp.edit().putString("installs", "").apply();
             PackageManager pm = c.getPackageManager();
             boolean newApps = sp.getBoolean("newApps", true);
-            String[] owners = sp.getString("owners", DEFAULT_OWNERS).trim().split("\\s+");
+            String saved = sp.getString("owners", DEFAULT_OWNERS).trim();
+            if (saved.equals(OLD_DEFAULT_OWNERS)) { saved = DEFAULT_OWNERS; sp.edit().putString("owners", saved).apply(); }
+            String[] owners = saved.split("\\s+");
 
             // 1. Every repo, every newest release APK.
             Map<String, Rel> byPkg = new LinkedHashMap<>();

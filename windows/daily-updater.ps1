@@ -118,6 +118,13 @@ foreach ($line in Get-Content $Conf) {
 # never line in programs.conf).
 $Never = @($Never) + @('open-road-trucker', 'road-ready', 'lifepulse-atlas', 'com.carolweeks.lifepulse', 'pet-pals', 'com.carolweeks.petpals')
 function Test-Never($Name) { $Never -contains (($Name -split '/')[-1]).ToLower() }
+# 1.7.0: Sona Groop's apps count too (it was added later, and your settings file is an older copy),
+# unless that part is turned off (its line left empty) in your settings.
+if ($WinOwners.Count -and $WinOwners -notcontains 'sona-groop') { $WinOwners = @($WinOwners) + 'sona-groop' }
+if ($AndroidOwners.Count -and $AndroidOwners -notcontains 'sona-groop') { $AndroidOwners = @($AndroidOwners) + 'sona-groop' }
+# The app a repo holds: its name without the endings of the copies on other accounts
+# (see-by-ear-carol and open-world-for-josh are see-by-ear and open-world).
+function Get-RepoApp($Full) { (($Full -split '/')[-1]).ToLower() -replace '-(carol|for-josh|fork)$', '' }
 
 # ---------- adb, for the phone ----------
 function Find-Adb {
@@ -243,7 +250,7 @@ function Get-GitHub($Path) {
     }
 }
 
-# Every repo on the accounts. Forks are skipped: they are copies of someone
+# Every repo on the accounts. Forks count only when no ordinary repo holds the same app; they are copies of someone
 # else's repo. The GitHub API is asked first; if it says to slow down (it
 # allows 60 questions an hour without a login), the website is read instead.
 function Get-Web($Url) {
@@ -256,7 +263,7 @@ foreach ($o in $Owners) {
     for ($page = 1; $page -lt 10; $page++) {
         $list = Get-GitHub "users/$o/repos?per_page=100&page=$page"
         if (-not $list) { break }
-        foreach ($r in $list) { if (-not $r.fork -and -not (Test-Never $r.full_name)) { [void]$Repos.Add([pscustomobject]@{ full_name = $r.full_name; owner = $o }) } }
+        foreach ($r in $list) { if (-not (Test-Never $r.full_name)) { [void]$Repos.Add([pscustomobject]@{ full_name = $r.full_name; owner = $o; fork = [bool]$r.fork }) } }
         if (@($list).Count -lt 100) { break }
     }
     if ($Repos.Count -eq $before) {
@@ -266,11 +273,23 @@ foreach ($o in $Owners) {
             if (-not $w) { break }
             $names = @([regex]::Matches($w.Content, "href=""/$o/([A-Za-z0-9._-]+)""[^>]*itemprop=""name codeRepository""") | ForEach-Object { $_.Groups[1].Value })
             if ($names.Count -eq 0) { break }
-            foreach ($n in $names) { if (-not (Test-Never $n)) { [void]$Repos.Add([pscustomobject]@{ full_name = "$o/$n"; owner = $o }) } }
+            foreach ($n in $names) { if (-not (Test-Never $n)) { [void]$Repos.Add([pscustomobject]@{ full_name = "$o/$n"; owner = $o; fork = $false }) } }
+            if ($names.Count -lt 30) { break }
+        }
+        for ($page = 1; $page -lt 20; $page++) {
+            $w = Get-Web "https://github.com/${o}?tab=repositories&type=fork&page=$page"
+            if (-not $w) { break }
+            $names = @([regex]::Matches($w.Content, "href=""/$o/([A-Za-z0-9._-]+)""[^>]*itemprop=""name codeRepository""") | ForEach-Object { $_.Groups[1].Value })
+            if ($names.Count -eq 0) { break }
+            foreach ($n in $names) { if (-not (Test-Never $n)) { [void]$Repos.Add([pscustomobject]@{ full_name = "$o/$n"; owner = $o; fork = $true }) } }
             if ($names.Count -lt 30) { break }
         }
     }
 }
+# 1.7.0: a fork counts only when no ordinary repo holds the same app (Berry Burst Radio is only a fork).
+$Plain = @{}
+foreach ($r in $Repos) { if (-not $r.fork) { $Plain[(Get-RepoApp $r.full_name)] = $true } }
+$Repos = [System.Collections.ArrayList]@($Repos | Where-Object { -not $_.fork -or (-not $Plain[(Get-RepoApp $_.full_name)] -and (Get-RepoApp $_.full_name) -ne 'sona') })
 if ($Repos.Count -eq 0) { Problem 'could not get the list of repos from GitHub.' }
 
 # The newest release of each repo, read from the website: "releases/latest"
