@@ -2,7 +2,9 @@
 
 Daily Updater keeps programs from GitHub up to date by itself, on Windows, Linux and Android. Three times a day (8 AM, 12 PM and 8 PM) it installs the newest versions and pops up a notification that names each update. When you plug in your Android phone, it updates the phone's apps right away.
 
-Out of the box it follows the programs and apps of Josh (jhdrummer3) and Carol (carol-weeks). You can change that in its settings file.
+Out of the box it follows the programs and apps of Josh (jhdrummer3), Carol (carol-weeks) and Sona Groop (sona-groop). You can change that in its settings file.
+
+New in 1.7.0: every app is found. Sona Groop is followed too, also on computers set up before (their settings file is an older copy). A fork counts as an app when no ordinary repo holds that app, so Berry Burst Radio is installed. A repo with no installer yet is looked at again the next day instead of after a week, so an app that just got its Linux files is installed the day after. And the copies on other accounts (like see-by-ear-carol) count as the same app, so nothing is installed twice.
 
 Every time it runs, Daily Updater works out what machine it is on: the system and its version, the processor, and on Linux whether there is Nix. The report starts with that line. Each version only gets the files made for its own system: the Windows version takes only Windows installers and Windows zips, the Linux version only Linux builds, and the phone only Android apps. Daily Updater does not support Mac. When two accounts have the same program (like Open World or Arrow Shooter), the one with the newest release is used.
 
